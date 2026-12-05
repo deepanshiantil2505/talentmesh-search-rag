@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TalentMesh — Hybrid Semantic Search, Personalised Recommender & RAG</title>
+  <style>
+    :root {
+      --bg: #0b1020; --card: #121933; --border: #253059;
+      --text: #e8ecf8; --muted: #94a3b8; --accent: #10b981; --indigo: #6366f1;
+    }
+    * { box-sizing: border-box; font-family: Inter, system-ui, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    header { max-width: 1200px; margin: 0 auto 18px; display: flex; justify-content: space-between; align-items: center; }
+    h1 { margin: 0; font-size: 1.4rem; }
+    .container { max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: 1.4fr 1fr; gap: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    input, select, button { padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: var(--text); }
+    input { flex: 1; min-width: 180px; }
+    button { background: var(--indigo); border: none; font-weight: 600; cursor: pointer; }
+    button.green { background: var(--accent); color: #052e16; }
+    button.secondary { background: #1e293b; border: 1px solid var(--border); }
+    .result-card { background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .meta { font-size: 0.78rem; color: var(--muted); }
+    .pill { display: inline-block; background: #1e293b; padding: 2px 7px; border-radius: 5px; font-size: 0.74rem; margin: 2px; }
+    pre { white-space: pre-wrap; margin: 0; font-family: inherit; font-size: 0.88rem; line-height: 1.45; }
+    @media (max-width: 900px) { .container { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>TalentMesh — Semantic Job Search, Personalised Recommender &amp; RAG</h1>
+      <div class="meta">Dense Embeddings + SQLite FTS5 BM25 + RRF + Personalisation + Semantic Cache</div>
+    </div>
+    <button class="secondary" onclick="runEvals()">Run Retrieval Benchmark (Recall@3 / MRR / NDCG@5)</button>
+  </header>
+
+  <div class="container">
+    <div class="card">
+      <div class="row">
+        <input id="queryInput" value="LLM agents with Python, SQL, APIs and embeddings" placeholder="Search jobs or paste skills..." />
+        <select id="modeSelect">
+          <option value="hybrid">Hybrid (RRF + Dense)</option>
+          <option value="dense">Dense Embeddings Only</option>
+          <option value="bm25">BM25 Keyword Only</option>
+        </select>
+        <button onclick="runSearch()">Search</button>
+        <button class="green" onclick="runRag()">RAG Explain</button>
+      </div>
+      <div class="row">
+        <input id="skillsInput" value="python, llms, agents, sql, apis, embeddings" placeholder="Candidate skills (comma-separated)" />
+        <input id="locInput" placeholder="Location filter (optional)" style="max-width:190px" />
+      </div>
+      <div id="resultsBox" style="display:flex; flex-direction:column; gap:10px;"></div>
+    </div>
+
+    <div style="display:flex; flex-direction:column; gap:16px;">
+      <div class="card">
+        <strong>RAG Grounded Explanation &amp; Semantic Cache</strong>
+        <div id="ragBox" class="meta">Click "RAG Explain" to retrieve top matches with citations and cache status.</div>
+      </div>
+      <div class="card">
+        <strong>Retrieval Evaluation (BM25 vs Dense vs Hybrid)</strong>
+        <div id="evalBox" class="meta">Click "Run Retrieval Benchmark" to compare Recall@3, MRR, and NDCG@5.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function runSearch() {
+      const q = document.getElementById('queryInput').value.trim();
+      const mode = document.getElementById('modeSelect').value;
+      const loc = document.getElementById('locInput').value.trim() || null;
+      const res = await fetch('/api/v1/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q, mode, location: loc, top_k: 5 })
+      });
+      const data = await res.json();
+      const box = document.getElementById('resultsBox');
+      box.innerHTML = `<div class="meta">Mode: <b>${data.mode}</b> · Candidates: ${data.total_candidates} · Latency: ${data.latency_ms}ms</div>` +
+        data.results.map(r => `
+          <div class="result-card">
+            <div style="display:flex; justify-content:space-between;">
+              <strong>${r.job.title}</strong>
+              <span class="meta">Score: ${r.final_score}</span>
+            </div>
+            <div class="meta">${r.job.company} · ${r.job.location} · ${r.job.salary_min_lpa}-${r.job.salary_max_lpa} LPA</div>
+            <div class="meta">Dense: ${r.dense_score} | BM25: ${r.bm25_score} | RRF: ${r.rrf_score}</div>
+            <div>${r.job.skills.map(s => `<span class="pill">${s}</span>`).join('')}</div>
+            <div style="margin-top:6px;">
+              <button class="secondary" style="padding:4px 8px; font-size:0.75rem" onclick="sendEvent(${r.job.id}, 'save')">Save (Boost Personalisation)</button>
+            </div>
+          </div>
+        `).join('');
+    }
+
+    async function sendEvent(jobId, eventType) {
+      await fetch('/api/v1/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: 'deepanshi', job_id: jobId, event_type: eventType })
+      });
+      alert(`Recorded '${eventType}' feedback for job #${jobId} in SQL!`);
+    }
+
+    async function runRag() {
+      const q = document.getElementById('queryInput').value.trim();
+      const skills = document.getElementById('skillsInput').value.split(',').map(s => s.trim()).filter(Boolean);
+      const res = await fetch('/api/v1/rag/explain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: 'deepanshi', question: q, candidate_skills: skills, top_k: 3 })
+      });
+      const data = await res.json();
+      document.getElementById('ragBox').innerHTML = `
+        <div style="margin-bottom:6px;">Cache Hit: <b>${data.cache_hit}</b> · Faithfulness: <b>${data.faithfulness_score}</b> · ${data.latency_ms}ms</div>
+        <pre>${data.answer}</pre>
+      `;
+    }
+
+    async function runEvals() {
+      const box = document.getElementById('evalBox');
+      box.textContent = 'Running Recall@3 / MRR / NDCG@5 benchmark...';
+      const res = await fetch('/api/v1/evals/run', { method: 'POST' });
+      const data = await res.json();
+      box.innerHTML = data.modes.map(m =>
+        `<div><b>${m.mode.toUpperCase()}</b>: Recall@3=${m.recall_at_3} · MRR=${m.mrr} · NDCG@5=${m.ndcg_at_5} (${m.avg_latency_ms}ms)</div>`
+      ).join('');
+    }
+
+    runSearch();
+  </script>
+</body>
+</html>
